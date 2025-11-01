@@ -7,11 +7,22 @@ defmodule SmidrApi.Application do
 
   @impl true
   def start(_type, _args) do
+    # Install a Logger translator to filter noisy GRPC connection refresh errors
+    require Logger
+    Logger.add_translator({SmidrApi.LoggerFilter, :translate})
+
+    endpoint = Application.get_env(:smidr_api, SmidrApi.Smidr.Client.GRPC)[:endpoint] ||
+      System.get_env("SMIDR_GRPC_ENDPOINT") || "smidr-server.ik8labs.local:50051"
+
     children = [
       SmidrApiWeb.Telemetry,
       SmidrApi.Repo,
       {DNSCluster, query: Application.get_env(:smidr_api, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: SmidrApi.PubSub},
+      # Reusable gRPC channel (forces dns:// resolution to avoid nil lb_mod refresh)
+      {SmidrApi.GRPCChannel, [endpoint: endpoint, connect_opts: [interceptors: []]]},
+      # Start gRPC client supervisor for gRPC connections
+      {GRPC.Client.Supervisor, []},
       # Start a worker by calling: SmidrApi.Worker.start_link(arg)
       # {SmidrApi.Worker, arg},
       # Start to serve requests, typically the last entry

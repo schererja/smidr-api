@@ -1,5 +1,23 @@
 import Config
 
+# Install Logger translator early at runtime to suppress noisy GRPC nil.pick/1 refresh errors
+if Code.ensure_loaded?(Logger) do
+  Logger.add_translator({SmidrApi.LoggerFilter, :translate})
+end
+
+# Add an Erlang :logger primary filter as a backstop to drop any remaining
+# GRPC nil.pick/1 refresh errors that may bypass Logger translators.
+if Code.ensure_loaded?(:logger) do
+  try do
+    :logger.add_primary_filter(
+      :drop_grpc_nil_pick_refresh,
+      {&SmidrApi.LoggerFilter.logger_filter/2, :stop}
+    )
+  rescue
+    _ -> :ok
+  end
+end
+
 # config/runtime.exs is executed for all environments, including
 # during releases. It is executed after compilation and before the
 # system starts, so it is typically used to load production configuration
@@ -19,6 +37,38 @@ import Config
 if System.get_env("PHX_SERVER") do
   config :smidr_api, SmidrApiWeb.Endpoint, server: true
 end
+
+# Configure which Smidr client to use (applies to all environments)
+config :smidr_api,
+       :smidr_client,
+       (case System.get_env("SMIDR_CLIENT_TYPE") do
+          "mock" ->
+            SmidrApi.Smidr.Client.Mock
+
+          "http" ->
+            SmidrApi.Smidr.Client.HTTP
+
+          "grpc" ->
+            SmidrApi.Smidr.Client.GRPC
+
+          "hybrid" ->
+            SmidrApi.Smidr.Client.Hybrid
+
+          # default to Mock for dev/test, HTTP for prod
+          _ ->
+            if(config_env() == :prod,
+              do: SmidrApi.Smidr.Client.HTTP,
+              else: SmidrApi.Smidr.Client.Mock
+            )
+        end)
+
+# Configure HTTP client endpoint
+config :smidr_api, SmidrApi.Smidr.Client.HTTP,
+  base_url: System.get_env("SMIDR_DAEMON_URL") || "http://localhost:8080"
+
+# Configure gRPC client endpoint
+config :smidr_api, SmidrApi.Smidr.Client.GRPC,
+  endpoint: System.get_env("SMIDR_GRPC_ENDPOINT") || "smidr-server.ik8labs.local:50051"
 
 if config_env() == :prod do
   database_url =
